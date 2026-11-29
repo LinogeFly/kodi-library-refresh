@@ -3,6 +3,7 @@ import resources.lib.logging as logging
 from resources.lib.library import Library
 from resources.lib.settings import Settings
 from resources.lib.monitoring import Monitor
+from resources.lib.mounts import MountMonitor
 from resources.lib.watcher import Watcher
 from resources.lib.task_management import TaskManager
 
@@ -33,9 +34,10 @@ def main():
     with TaskManager(monitor) as taskManager, Watcher(taskManager) as watcher:
         settings = Settings(_onSettingsChange)
         library = Library(settings)
-        watcher.watch(library.getMediaSources())
-        logger.info("Started.")
-        monitor.waitForAbort()
+        with MountMonitor(watcher.refresh):
+            watcher.watch(library.getMediaSources())
+            logger.info("Started.")
+            monitor.waitForAbort()
 
     logger.info("Stopped.")
 

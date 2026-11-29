@@ -1,3 +1,7 @@
+v0.1.2
+- Fixed: Media sources were not watched anymore after their disk had been reconnected, and the add-on couldn't stop.
+- Media sources that get mounted after the start are watched, too.
+
 v0.1.1
 - Fixed: Queued up clean task never executes if ongoing scan task takes more than 30 seconds to finish.
 

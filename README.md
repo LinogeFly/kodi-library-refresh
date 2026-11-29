@@ -1,4 +1,27 @@
-# Kodi Library Refresh
+# Kodi Library Refresh (fork)
+
+> **This is a fork. I am not the author of this add-on.** Library Refresh was created by Alexey Dzhigir ([LinogeFly](https://github.com/LinogeFly)). The original project is [LinogeFly/kodi-library-refresh](https://github.com/LinogeFly/kodi-library-refresh), and all credit for the add-on belongs there. The license is unchanged (MIT, see [LICENSE](LICENSE)). Please report problems with the changes listed here to this fork, not to the original author.
+
+## Changes in this fork
+
+Based on version 0.1.1 of the original.
+
+### 0.1.2: Disks that get reconnected
+
+When a USB disk disconnects for a moment and gets mounted again, the kernel drops the watches on its directories. Version 0.1.1 doesn't notice that, with two consequences:
+
+- New files are not picked up anymore until Kodi or the add-on is restarted.
+- The add-on can hang when it stops, because the watchdog library waits for an event that never comes.
+
+This fork watches the Linux mount table (`/proc/self/mountinfo`). When a media source has been remounted, it is watched again and the video or music library is updated once. The library is not cleaned in that case, so a missing disk doesn't cause entries to be lost. Media sources that get mounted after Kodi has started are watched as well. On other systems than Linux nothing changes.
+
+Tested with watchdog 0.10.2 from the Kodi repository, on LibreELEC 12 (installation and start) and in Kodi 21.3 on Linux with simulated reconnects. With watchdog 7, a reconnect that takes less than about a second can go unnoticed.
+
+The releases of the original don't contain this fix. To get an installable zip file of this fork, run `./release.sh`, it is created in the `dist` directory.
+
+Everything below is the README of the original project, and "I" refers to its author.
+
+---
 
 ![GitHub Downloads (all assets, latest release)](https://img.shields.io/github/downloads/LinogeFly/kodi-library-refresh/latest/total)
 

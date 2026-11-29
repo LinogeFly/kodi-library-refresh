@@ -1,3 +1,4 @@
+import os
 import sys
 import threading
 import xbmc
@@ -6,8 +7,10 @@ import resources.lib.logging as logging
 import resources.lib.task_management as task_management
 import resources.lib.tasks as tasks
 from watchdog.observers import Observer
+from watchdog.observers.api import ObservedWatch
 from watchdog.events import FileSystemEventHandler, FileSystemEvent, FileSystemMovedEvent
 from resources.lib.library import MediaSource, MediaType, InvalidMediaTypeException
+from resources.lib.mounts import getMountId
 from resources.lib.util.file_system import getFileExt, isHidden
 
 
@@ -118,6 +121,9 @@ class Watcher:
         self.taskManager = taskManager
         self.observer = Observer()
         self.started = threading.Event()
+        self.lock = threading.RLock()
+        self.mediaSources = []
+        self.watches = {}  # Media source -> (watch, mount ID)
 
     def __enter__(self):
         self.observer.start()
@@ -130,7 +136,9 @@ class Watcher:
             return
 
         self.logger.info("Stopping...")
-        self.observer.stop()
+        with self.lock:
+            self._releaseDeadWatches()
+            self.observer.stop()
         self.observer.join()
         self.logger.info("Stopped.")
 
@@ -144,18 +152,112 @@ class Watcher:
         if not self.started.is_set():
             raise Exception("Observer is not running. It needs to be started before adding watchers.")
 
-        for mediaSource in mediaSources:
-            eventHandler = EventHandler(self.taskManager, mediaSource)
-            try:
-                self.observer.schedule(eventHandler, mediaSource.path, recursive=True)
-                self.logger.info('Watching "%s".' % mediaSource.path)
-            except OSError:
-                self.logger.warn('Failed to watch "%s".' % mediaSource.path)
-                logging.notifyWarning("Unable to watch some media sources.")
+        with self.lock:
+            self.mediaSources = list(mediaSources)
+            for mediaSource in self.mediaSources:
+                if not self._watch(mediaSource):
+                    self.logger.warn('Failed to watch "%s".' % mediaSource.path)
+                    logging.notifyWarning("Unable to watch some media sources.")
+
+    def refresh(self):
+        """
+        Watches media sources again that have been unmounted and mounted again,
+        or that have been missing so far. To pick up what has changed in the
+        meantime, the library gets updated. It doesn't get cleaned, in order to
+        not lose anything if a disk is missing.
+        """
+
+        with self.lock:
+            for mediaSource in self.mediaSources:
+                watched = mediaSource in self.watches
+                if watched and not self._isOutdated(mediaSource):
+                    continue
+                if watched:
+                    self.logger.info('Lost "%s".' % mediaSource.path)
+                    self._unwatch(mediaSource)
+                if os.path.isdir(mediaSource.path) and self._watch(mediaSource):
+                    self.taskManager.add(tasks.UpdateLibrary(mediaSource))
 
     def clear(self):
-        self.observer.unschedule_all()
+        with self.lock:
+            self._releaseDeadWatches()
+            self.observer.unschedule_all()
+            self.mediaSources = []
+            self.watches.clear()
         self.logger.info("All watchers cleared.")
+
+    def _watch(self, mediaSource) -> bool:
+        # Before the watch gets created. If the mount changes in between, the
+        # watch is considered to be outdated, rather than up to date.
+        mountId = getMountId(mediaSource.path)
+        eventHandler = EventHandler(self.taskManager, mediaSource)
+        try:
+            watch = self.observer.schedule(eventHandler, mediaSource.path, recursive=True)
+        except OSError:
+            # Watchdog keeps what it has set up so far, and then wouldn't
+            # create the watch the next time
+            self._unschedule(ObservedWatch(mediaSource.path, recursive=True))
+            return False
+
+        self.watches[mediaSource] = (watch, mountId)
+        self.logger.info('Watching "%s".' % mediaSource.path)
+        return True
+
+    def _unwatch(self, mediaSource):
+        watch, _ = self.watches.pop(mediaSource)
+        self._releaseDeadWatches()
+        self._unschedule(watch)
+
+    def _unschedule(self, watch):
+        try:
+            self.observer.unschedule(watch)
+        except KeyError:
+            pass  # Not scheduled, or only partly
+
+    def _isOutdated(self, mediaSource) -> bool:
+        watch, mountId = self.watches[mediaSource]
+        if getMountId(mediaSource.path) != mountId:
+            return True
+
+        # A mount can get its old ID back, but the watch is lost nevertheless
+        return any(e.watch == watch and _isDead(_getInotify(e)) for e in self.observer.emitters)
+
+    def _releaseDeadWatches(self):
+        """
+        Has to be called before emitters get stopped. Watchdog closes inotify by
+        removing the watch of the root directory, which wakes up the thread that
+        reads the events. If the kernel has already removed that watch, because
+        of an unmount, the thread never wakes up and watchdog waits for it forever.
+        Therefore give it a watch that it can remove.
+        """
+
+        for emitter in list(self.observer.emitters):
+            inotify = _getInotify(emitter)
+            if not _isDead(inotify):
+                continue
+            if not os.path.isdir(inotify._path):
+                inotify._path = os.fsencode(os.sep)
+            try:
+                inotify.add_watch(inotify._path)
+            except OSError:
+                inotify._path = os.fsencode(os.sep)
+                inotify.add_watch(inotify._path)
+
+
+def _getInotify(emitter):
+    """
+    Returns watchdog's internal inotify object, or None if there isn't any
+    (other systems than Linux).
+    """
+
+    return getattr(getattr(emitter, "_inotify", None), "_inotify", None)
+
+
+def _isDead(inotify) -> bool:
+    try:
+        return inotify is not None and inotify._path not in inotify._wd_for_path
+    except AttributeError:
+        return False
 
 
 def _getSupportedExtensions(mediaType: MediaType) -> List[str]:
